@@ -45,6 +45,7 @@ PYBIND11_MODULE(_oer, m) {
       .def("set_logging", [](MarketSim& s, bool on) { s.logging = on; s.log.clear(); })
       .def_property_readonly("n_events", [](MarketSim& s) { return s.n_events; })
       .def_property_readonly("t", [](MarketSim& s) { return s.t; })
+      .def_property_readonly("F", [](MarketSim& s) { return s.F(); })
       .def_property_readonly("mid_hist", [](MarketSim& s) { return py::array_t<float>(s.mid_hist.size(), s.mid_hist.data()); })
       .def_property_readonly("book", [](MarketSim& s) -> OrderBook& { return s.book; }, py::return_value_policy::reference_internal)
       .def("event_log", [](MarketSim& s) {

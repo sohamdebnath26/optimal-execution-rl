@@ -54,14 +54,27 @@ struct SimParams {
   double mo_mean = 150, lim_mean = 100, size_sigma = 0.8;
   double mo_mult = 1.0, lim_mult = 1.0;
   double agent_excite = 1.0;           // how strongly agent market orders excite flow
+  // Price formation (Obizhaeva-Wang / propagator style):
+  //   efficient price F = Fperm + I
+  //   Fperm : exogenous random walk  -> price risk, independent of the agent
+  //   I     : transient impact of aggressive volume, decaying at rate beta_I
+  // Impact is linear in volume (so slicing does not change the total impact injected) but DECAYS,
+  // so spreading an order out lets earlier impact dissipate before later slices trade.
+  // The decay kernel is a sum of three exponentials (half-lives 10 s / 80 s / 640 s), a standard
+  // approximation to the power-law propagator. Fast components saturate during a metaorder while slow
+  // ones keep accumulating, which is what produces CONCAVE (square-root-like) impact in order size.
+  double sigma_px = 0.60;              // ticks per sqrt(second) of exogenous volatility
+  double lam_tr = 0.55;                // ticks of impact per mo_mean of aggressive volume
+  double hl[3] = {10.0, 80.0, 640.0};  // component half-lives (s)
+  double wk[3] = {0.60, 0.28, 0.12};   // component weights (sum to 1)
   double n_target = 45;                // liquidity providers replenish a side thinner than this many orders
 };
 
 // 0 = calm, 1 = normal, 2 = volatile (held-out stress regime)
 inline SimParams regime_params(int regime) {
   SimParams p;
-  if (regime == 0) { p.mo_mult = 0.8; p.lim_mult = 1.1; }
-  else if (regime == 2) { p.mo_mult = 1.6; p.lim_mult = 0.75; p.a_self = 0.28; }
+  if (regime == 0) { p.mo_mult = 0.8; p.lim_mult = 1.1; p.sigma_px = 0.45; p.lam_tr = 0.50; }
+  else if (regime == 2) { p.mo_mult = 1.6; p.lim_mult = 0.75; p.a_self = 0.28; p.sigma_px = 1.10; p.lam_tr = 0.80; }
   return p;
 }
 
@@ -92,11 +105,14 @@ class MarketSim {
   std::vector<LogEvent> log;
   int64_t n_events = 0;
   double last_mid = MID0;
+  double Fperm = MID0;  // exogenous random-walk component
+  double Ik[3] = {0, 0, 0};  // impact components, one per decay timescale
+  double F() const { return Fperm + Ik[0] + Ik[1] + Ik[2]; }
 
   void reset(uint64_t seed, const SimParams& p, double day_off, double burn_in) {
     P = p; rng.seed(seed); book.clear(); t = 0; day_offset = day_off;
     h[0] = h[1] = 0; next_id = 1; mid_hist.clear(); tape_buy.clear(); tape_sell.clear();
-    log.clear(); n_events = 0; logging = false; last_mid = MID0;
+    log.clear(); n_events = 0; logging = false; last_mid = MID0; Fperm = MID0; Ik[0] = Ik[1] = Ik[2] = 0;
     for (int k = 0; k < 30; ++k) {
       int n = 1 + (int)(rng.uniform() * 6.0 * std::exp(-k / 10.0));
       for (int i = 0; i < n; ++i) {
@@ -120,6 +136,7 @@ class MarketSim {
     MarketResult r = book.market(aggr_side, qty, [&](int64_t id, int px, int q) {
       if (logging) log.push_back({t, 4, id, 1 - aggr_side, px, q});
     });
+    perm_impact(aggr_side, r.filled);
     double w = std::min(r.filled / P.mo_mean, 3.0) * P.agent_excite;
     int s = (aggr_side == OrderBook::BID) ? 0 : 1;
     h[s] += P.a_self * w; h[1 - s] += P.a_cross * w;
@@ -150,11 +167,17 @@ class MarketSim {
       double Rbar = rm0 + rm1 + lb + la + Rc;
       double dt = rng.expo() / Rbar;
       if (t + dt >= t_end) {
-        double d = std::exp(-P.beta * (t_end - t));
-        h[0] *= d; h[1] *= d; t = t_end; break;
+        double rest = t_end - t;
+        h[0] *= std::exp(-P.beta * rest); h[1] *= std::exp(-P.beta * rest);
+        for (int j = 0; j < 3; ++j) Ik[j] *= std::exp(-0.6931471805599453 / P.hl[j] * rest);
+        Fperm += P.sigma_px * std::sqrt(rest) * rng.normal();
+        t = t_end; clamp_F(); realign(); break;
       }
       double d = std::exp(-P.beta * dt);
-      h[0] *= d; h[1] *= d; t += dt;
+      h[0] *= d; h[1] *= d;
+      for (int j = 0; j < 3; ++j) Ik[j] *= std::exp(-0.6931471805599453 / P.hl[j] * dt);
+      Fperm += P.sigma_px * std::sqrt(dt) * rng.normal();
+      t += dt; clamp_F(); realign();
       rm0 = base_mo + h[0]; rm1 = base_mo + h[1];
       double Rnow = rm0 + rm1 + lb + la + Rc;
       double u = rng.uniform() * Rbar;
@@ -170,6 +193,46 @@ class MarketSim {
     mid_hist.push_back(book.two_sided() ? (float)book.mid() : (mid_hist.empty() ? (float)MID0 : mid_hist.back()));
   }
 
+  // Square-root permanent impact: each unit of aggressive volume shifts the efficient price.
+  void perm_impact(int aggr_side, int64_t filled) {
+    if (filled <= 0) return;
+    double d = P.lam_tr * ((double)filled / P.mo_mean);
+    if (aggr_side != OrderBook::BID) d = -d;
+    for (int j = 0; j < 3; ++j) Ik[j] += P.wk[j] * d;
+    clamp_F();
+    realign();
+  }
+
+  void clamp_F() {
+    double f = F();
+    if (f < 200) Fperm += 200 - f;
+    if (f > OrderBook::NT - 200) Fperm -= f - (OrderBook::NT - 200);
+  }
+
+  // Quotes left stale on the wrong side of the efficient price are lifted or hit by other traders.
+  // This is the channel through which a permanent price move propagates into the book.
+  void realign() {
+    for (int i = 0; i < 64; ++i) {
+      if (!book.two_sided()) return;
+      double f = F();
+      if (book.best_ask() + 0.5 < f) {
+        int64_t q = book.qty_at(OrderBook::ASK, book.best_ask());
+        if (q <= 0) return;
+        book.market(OrderBook::BID, q, [&](int64_t id, int px, int qq) {
+          if (logging) log.push_back({t, 4, id, OrderBook::ASK, px, qq});
+        });
+      } else if (book.best_bid() - 0.5 > f) {
+        int64_t q = book.qty_at(OrderBook::BID, book.best_bid());
+        if (q <= 0) return;
+        book.market(OrderBook::ASK, q, [&](int64_t id, int px, int qq) {
+          if (logging) log.push_back({t, 4, id, OrderBook::BID, px, qq});
+        });
+      } else {
+        return;
+      }
+    }
+  }
+
   double refill(int side) const {
     double n = std::max(1.0, (double)book.n_orders(side));
     return std::min(4.0, std::max(0.6, P.n_target / n));
@@ -182,6 +245,7 @@ class MarketSim {
     MarketResult r = book.market(aggr_side, qty, [&](int64_t id, int px, int q) {
       if (logging) log.push_back({t, 4, id, 1 - aggr_side, px, q});
     });
+    perm_impact(aggr_side, r.filled);
     double w = std::min(std::max(qty / P.mo_mean, 0.3), 3.0);
     int s = (aggr_side == OrderBook::BID) ? 0 : 1;
     h[s] += P.a_self * w; h[1 - s] += P.a_cross * w;
@@ -190,8 +254,12 @@ class MarketSim {
 
   void limit_event(int side) {
     if (book.two_sided()) last_mid = book.mid();
-    int ref_ask = book.best_ask() < OrderBook::NT ? book.best_ask() : (int)std::ceil(last_mid) + 1;
-    int ref_bid = book.best_bid() >= 0 ? book.best_bid() : (int)std::floor(last_mid) - 1;
+    double f = F();
+    int fb = (int)std::floor(f), fa = (int)std::ceil(f);
+    if (fa == fb) { ++fa; }
+    int ref_ask = book.best_ask() < OrderBook::NT ? std::min(book.best_ask(), fa) : fa;
+    int ref_bid = book.best_bid() >= 0 ? std::max(book.best_bid(), fb) : fb;
+    if (ref_ask - ref_bid < 1) { ref_ask = ref_bid + 1; }
     // depth k >= 1 from the opposite best, truncated geometric
     int k = 1;
     double u = rng.uniform();
@@ -199,6 +267,11 @@ class MarketSim {
     double c = (1 - q) / norm, acc = c;
     while (u > acc && k < P.K) { ++k; c *= q; acc += c; }
     int price = (side == OrderBook::BID) ? ref_ask - k : ref_bid + k;
+    if (book.two_sided()) {  // a resting order never crosses
+      if (side == OrderBook::BID && price >= book.best_ask()) price = book.best_ask() - 1;
+      if (side == OrderBook::ASK && price <= book.best_bid()) price = book.best_bid() + 1;
+    }
+    if (price < 1 || price > OrderBook::NT - 2) return;
     int qty = (int)rng.lognormal_mean(P.lim_mean, P.size_sigma) + 1;
     int64_t id = next_id++;
     book.add(id, side, price, qty);
@@ -215,9 +288,9 @@ class MarketSim {
     int step = (side == OrderBook::BID) ? -1 : 1;
     for (int i = 0; i < 40 && p >= 1 && p < OrderBook::NT - 1; ++i, p += step) {
       const Level& L = book.level(side, p);
-      int cnt = (int)L.q.size();
+      int cnt = (int)L.size();
       if (r < cnt) {
-        int64_t id = L.q[r].id;
+        int64_t id = L.at(r).id;
         int qty = book.cancel(id);
         if (logging && qty > 0) log.push_back({t, 3, id, side, p, qty});
         return;

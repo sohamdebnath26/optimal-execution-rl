@@ -1,7 +1,6 @@
 // Price-time priority limit order book (integer ticks).
 #pragma once
 #include <cstdint>
-#include <deque>
 #include <unordered_map>
 #include <vector>
 
@@ -12,9 +11,26 @@ struct Order {
   int32_t qty;
 };
 
+// FIFO queue of resting orders at one price. Vector + head index: zero allocation until used.
 struct Level {
-  std::deque<Order> q;
+  std::vector<Order> q;
+  uint32_t head = 0;
   int64_t total = 0;
+  bool empty() const { return head >= q.size(); }
+  size_t size() const { return q.size() - head; }
+  Order& front() { return q[head]; }
+  const Order& at(size_t i) const { return q[head + i]; }
+  void push_back(const Order& o) { q.push_back(o); }
+  void pop_front() {
+    if (++head >= q.size()) { q.clear(); head = 0; }
+    else if (head >= 32 && head * 2 >= q.size()) { q.erase(q.begin(), q.begin() + head); head = 0; }
+  }
+  void clear() { q.clear(); head = 0; total = 0; }
+  int remove_id(int64_t id) {  // returns removed qty
+    for (size_t i = head; i < q.size(); ++i)
+      if (q[i].id == id) { int r = q[i].qty; q.erase(q.begin() + i); if (head >= q.size()) { q.clear(); head = 0; } return r; }
+    return 0;
+  }
 };
 
 struct MarketResult {
@@ -33,10 +49,7 @@ class OrderBook {
 
   void clear() {
     for (auto& s : lv_)
-      for (auto& l : s) {
-        l.q.clear();
-        l.total = 0;
-      }
+      for (auto& l : s) l.clear();
     loc_.clear();
     best_bid_ = -1;
     best_ask_ = NT;
@@ -61,14 +74,7 @@ class OrderBook {
     if (it == loc_.end()) return 0;
     int side = it->second.side, price = it->second.price;
     Level& L = lv_[side][price];
-    int removed = 0;
-    for (auto q = L.q.begin(); q != L.q.end(); ++q) {
-      if (q->id == id) {
-        removed = q->qty;
-        L.q.erase(q);
-        break;
-      }
-    }
+    int removed = L.remove_id(id);
     L.total -= removed;
     loc_.erase(it);
     --n_orders_[side];
@@ -88,8 +94,8 @@ class OrderBook {
       if (p < 0 || p >= NT) break;  // empty book side
       Level& L = lv_[book_side][p];
       ++r.levels_hit;
-      while (left > 0 && !L.q.empty()) {
-        Order& o = L.q.front();
+      while (left > 0 && !L.empty()) {
+        Order& o = L.front();
         int take = (int)(o.qty < left ? o.qty : left);
         o.qty -= take;
         L.total -= take;
@@ -100,7 +106,7 @@ class OrderBook {
         if (o.qty == 0) {
           loc_.erase(o.id);
           --n_orders_[book_side];
-          L.q.pop_front();
+          L.pop_front();
         }
       }
       fix_best(book_side);
