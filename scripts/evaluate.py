@@ -87,14 +87,21 @@ for tname, sc in TESTS.items():
     print(f"\n== {tname} (n={len(sc['seeds'])}) ==")
     for n, s in r.items(): print(f"  {n:22s} mean {s['mean']:6.2f}  std {s['std']:5.2f}  p95 {s['p95']:6.2f}  cvar95 {s['cvar95']:6.2f}")
 
-# ------------------------------------------------------------------ 3. impact curve (TWAP cost vs participation)
-parts = [0.005, 0.01, 0.02, 0.04, 0.08, 0.16]; imp = []
+# ------------------------------------------------------------------ 3. impact curve, paired against a near-zero order
+# Common random numbers: the same market seeds are executed with a negligible order, and that cost is
+# subtracted. Exogenous price drift cancels, leaving the agent's own impact (SE ~0.6 bps instead of ~15).
+NIMP = 600
+base = core.make_scenarios(NIMP, 4 * 10**9, regimes=(0, 1), part_range=(0.0005, 0.0005001), rng_seed=9)
+b0 = core.run_schedule(base, "twap", batch=150)
+parts = [0.005, 0.01, 0.02, 0.04, 0.08, 0.16]; imp, imp_se = [], []
 for p in parts:
-    sc = core.make_scenarios(300, 4 * 10**9, regimes=(0, 1), part_range=(p, p * 1.0001), rng_seed=9)
-    imp.append(float(core.run_schedule(sc, "twap", batch=100).mean()))
-slope, icpt = np.polyfit(np.log(parts), np.log(imp), 1)
-out["impact"] = dict(participation=parts, twap_is_bps=imp, fitted_exponent=float(slope))
-print("\nimpact exponent (TWAP IS ~ participation^d):", round(slope, 2))
+    sc = core.make_scenarios(NIMP, 4 * 10**9, regimes=(0, 1), part_range=(p, p * 1.0001), rng_seed=9)
+    d = core.run_schedule(sc, "twap", batch=150) - b0
+    imp.append(float(d.mean())); imp_se.append(float(d.std() / np.sqrt(len(d))))
+slope = float(np.polyfit(np.log(parts), np.log(imp), 1)[0])
+out["impact"] = dict(participation=parts, paired_impact_bps=imp, se_bps=imp_se, fitted_exponent=slope,
+                     note="paired against a 0.05% participation order using common random numbers")
+print("\nimpact exponent (paired impact ~ participation^d):", round(slope, 3), [round(v, 2) for v in imp])
 
 # ------------------------------------------------------------------ 4. throughput
 s = _oer.MarketSim(); s.reset(1, 1, 3000.0, 300.0); t1 = time.time(); s.advance_to(300 + 3600 * 3); dt = time.time() - t1
@@ -135,5 +142,5 @@ if main:
         plt.title("learning curve (validation seeds)"); plt.tight_layout(); plt.savefig("results/learning_curve.png", dpi=140); plt.close()
 
 plt.figure(figsize=(5, 3.6)); plt.loglog(parts, imp, "o-"); plt.xlabel("participation (order / expected volume)"); plt.ylabel("TWAP cost (bps)")
-plt.title(f"simulated market impact, exponent {slope:.2f}"); plt.tight_layout(); plt.savefig("results/impact_curve.png", dpi=140); plt.close()
+plt.ylabel("impact vs negligible order (bps)"); plt.title(f"simulated market impact, exponent {slope:.2f}"); plt.tight_layout(); plt.savefig("results/impact_curve.png", dpi=140); plt.close()
 print("saved results")

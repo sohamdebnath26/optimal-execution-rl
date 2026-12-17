@@ -1,0 +1,35 @@
+AC kappa*T tuning (train-range seeds): {0.0: 6.22, 1: 6.61, 2: 6.52, 3: 7.33, 4: 7.95, 5: 8.8, 6: 8.3, 8: 10.14} -> best 0.0
+
+== in_distribution (n=1000) ==
+  TWAP                   mean   6.22  std 15.59  p95  32.09  cvar95  39.78
+  VWAP                   mean   6.64  std 15.05  p95  31.34  cvar95  37.68
+  AC (kT=0)              mean   6.25  std 15.49  p95  31.65  cvar95  38.59
+  PPO[full]              mean   4.31  std 15.84  p95  31.02  cvar95  40.02
+  PPO[full_seed1]        mean   3.94  std 16.66  p95  33.38  cvar95  41.90
+  PPO[no_book]           mean   5.21  std 17.44  p95  35.15  cvar95  44.75
+  PPO[no_momentum]       mean   6.69  std 15.79  p95  33.40  cvar95  40.67
+  PPO[no_seasonal]       mean   4.05  std 17.06  p95  33.66  cvar95  41.99
+
+== volatile_stress (n=1000) ==
+  TWAP                   mean  16.65  std 108.15  p95  62.41  cvar95 137.16
+  VWAP                   mean  15.43  std 109.85  p95  61.05  cvar95 138.30
+  AC (kT=0)              mean  15.92  std 109.43  p95  60.74  cvar95 137.77
+  PPO[full]              mean  14.94  std 64.44  p95  68.22  cvar95 114.73
+  PPO[full_seed1]        mean  12.35  std 70.04  p95  62.14  cvar95 114.64
+  PPO[no_book]           mean  13.87  std 101.02  p95  57.57  cvar95 128.81
+  PPO[no_momentum]       mean  35.89  std 44.70  p95  87.60  cvar95 106.38
+  PPO[no_seasonal]       mean  17.92  std 46.68  p95  71.11  cvar95  99.56
+
+== large_orders (n=500) ==
+  TWAP                   mean  18.01  std 14.95  p95  43.20  cvar95  50.94
+  VWAP                   mean  17.81  std 15.37  p95  45.06  cvar95  52.78
+  AC (kT=0)              mean  18.33  std 14.52  p95  44.23  cvar95  51.10
+  PPO[full]              mean  16.55  std 14.76  p95  42.25  cvar95  50.43
+  PPO[full_seed1]        mean  17.38  std 14.04  p95  41.09  cvar95  46.22
+  PPO[no_book]           mean  21.44  std 16.33  p95  47.16  cvar95  54.45
+  PPO[no_momentum]       mean  19.66  std 14.40  p95  45.69  cvar95  53.07
+  PPO[no_seasonal]       mean  15.96  std 14.08  p95  38.87  cvar95  45.92
+
+impact exponent (paired impact ~ participation^d): 0.978 [0.95, 1.18, 3.11, 7.08, 11.89, 23.2]
+throughput: {'events_per_sec_single_thread': 5206346.1, 'env_steps_per_sec_2_threads': 14879.1, 'simulated_hours_per_sec': 73.0}
+saved results

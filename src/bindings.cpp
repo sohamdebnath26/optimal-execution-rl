@@ -22,6 +22,7 @@ PYBIND11_MODULE(_oer, m) {
 
   py::class_<OrderBook>(m, "OrderBook")
       .def(py::init<>())
+      .def_property_readonly_static("NT", [](py::object) { return OrderBook::NT; })
       .def("add", &OrderBook::add)
       .def("cancel", &OrderBook::cancel)
       .def("market", [](OrderBook& b, int side, int64_t qty) {

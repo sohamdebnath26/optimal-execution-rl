@@ -74,7 +74,7 @@ struct SimParams {
 inline SimParams regime_params(int regime) {
   SimParams p;
   if (regime == 0) { p.mo_mult = 0.8; p.lim_mult = 1.1; p.sigma_px = 0.45; p.lam_tr = 0.50; }
-  else if (regime == 2) { p.mo_mult = 1.6; p.lim_mult = 0.75; p.a_self = 0.28; p.sigma_px = 1.10; p.lam_tr = 0.80; }
+  else if (regime == 2) { p.mo_mult = 1.6; p.lim_mult = 0.75; p.sigma_px = 1.10; p.lam_tr = 0.65; }
   return p;
 }
 
